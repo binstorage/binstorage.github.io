@@ -194,6 +194,7 @@ table {
     height: 120px;
     border-radius: 50%;
     object-fit: cover;
+    object-position: center 20%;
     margin: 0 auto var(--spacing-md); }
   .sidebar__name {
     font-size: var(--font-size-xl);
