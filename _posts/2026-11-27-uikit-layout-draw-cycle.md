@@ -457,6 +457,78 @@ layout → display → commit  ─────▶  레이어 트리 디코딩
 - `UIView.animate`나 `CABasicAnimation`의 **중간 프레임을 직접 계산**한다. 앱은 "0.3초 동안 A에서 B로"라는 정보만 보낸다. 그래서 애니메이션 중에 메인 스레드가 잠깐 막혀도 애니메이션 자체는 계속 움직인다.
 - 디스플레이의 VSync(60Hz면 16.7ms, ProMotion 120Hz면 8.3ms마다)에 맞춰 프레임을 내보낸다.
 
+### 트랜지션 애니메이션 중에 하위 뷰가 바뀌면
+
+`transitioningDelegate`로 커스텀 트랜지션을 만들면, 애니메이터는 보통 presented VC의 `view` 전체를 움직인다. 아래로 내려가며 닫히는 dismiss 애니메이션을 보자.
+
+```swift
+// UIViewControllerAnimatedTransitioning
+func animateTransition(using context: UIViewControllerContextTransitioning) {
+    let presentedView = context.view(forKey: .from)!
+    let animator = UIViewPropertyAnimator(duration: 0.3, curve: .easeInOut) {
+        presentedView.transform = CGAffineTransform(translationX: 0, y: context.containerView.bounds.height)
+    }
+    animator.addCompletion { position in
+        context.completeTransition(position == .end)
+    }
+    animator.startAnimation()
+}
+```
+
+그런데 이 애니메이션이 진행되는 도중에 presented VC 쪽에서 상태가 갱신될 수 있다. 예를 들어 서버 응답이 와서 제목이 바뀌는 경우다.
+
+```swift
+// presented VC, 애니메이션 도중
+func updateUI(with state: State) {
+    titleLabel.text = state.title
+    view.setNeedsLayout()
+}
+
+override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    // titleLabel, 배지 등 하위 뷰 frame 계산
+}
+```
+
+애니메이터가 애니메이션으로 만드는 것은 블록에서 바꾼 `presentedView.transform` 하나다. 제목 변경과 `setNeedsLayout()`은 블록 밖에서 일어났으니 트랜지션 애니메이션에 끌려 들어가지 않는다. 처리는 평소처럼 다음 커밋에서 일어난다.
+
+```
+titleLabel.text 변경, view.setNeedsLayout()     ← 표시만 함
+  (UILabel은 text가 바뀌면 스스로 다시 그리기도 표시)
+──── 커밋 ────
+① Layout : viewWillLayoutSubviews → view.layoutSubviews → viewDidLayoutSubviews
+           → 하위 뷰 frame 확정
+② Display: 내용이 바뀐 titleLabel만 다시 그림
+           (frame만 바뀐 뷰는 다시 그리지 않고 비트맵을 옮김)
+③ Commit : 레이어 트리를 렌더 서버로
+──── 렌더 서버, 다음 VSync ────
+④ 합성: presented view는 지금 프레임의 transform 값으로,
+        하위 레이어는 새 frame으로 합성
+```
+
+④가 핵심이다. 하위 레이어의 위치는 **부모 좌표계 기준**이다. 렌더 서버는 presented view의 레이어에 지금 프레임의 애니메이션 값을 적용하고, 그 변환을 하위 트리 전체에 똑같이 적용한다. 그래서 제목은 view 안에서 새 위치와 새 내용으로 바뀌고, 동시에 view와 함께 내려가는 상태로 보인다.
+
+| | 애니메이션 | 화면에 나타나는 방식 |
+|---|---|---|
+| presented view의 `transform` | 있음 (애니메이터 블록에서 변경) | 렌더 서버가 프레임마다 중간값 계산 |
+| 하위 뷰 frame | 없음 (커밋 때 레이아웃) | 그 프레임부터 바로 새 값. 내려가는 view에 얹혀서 보임 |
+| 하위 뷰 내용 (텍스트) | 없음 | 다시 그린 비트맵이 같은 프레임에 반영 |
+
+트랜지션 애니메이션과 하위 뷰 변경이 **같은 프레임에 함께 합성**되니 둘이 어긋나 보이지 않는다. 트랜지션 자체도 영향을 받지 않는다. 레이아웃은 하위 뷰의 `bounds`, `center`를 바꿀 뿐, presented view의 `transform` 애니메이션을 지우거나 다시 시작하지 않는다.
+
+이동 transform은 view의 크기를 바꾸지 않는다. 그래서 트랜지션 때문에 UIKit이 레이아웃을 예약하지는 않는다. 이 상황에서 레이아웃이 도는 것은 **직접 부른 `setNeedsLayout()` 때문**이다.
+
+#### 주의: 애니메이션 중 frame을 읽으면 최종값이다
+
+애니메이터 블록이 실행되는 순간 `presentedView.transform`의 **모델 값은 바로 최종값으로 바뀌고**, 중간값은 렌더 서버가 그린다. 그래서 트랜지션 도중 `view.frame`을 읽으면 화면에 보이는 위치가 아니라 **도착 위치**(화면 아래)가 나온다. 이 상태에서 `viewDidLayoutSubviews`가 돌면, 계산은 화면에 보이는 위치가 아니라 최종 위치를 기준으로 한다. 지금 화면에 보이는 값이 필요하면 `view.layer.presentation()?.frame`을 읽는다.
+
+#### interactive 트랜지션은 조금 다르다
+
+손가락으로 끄는 dismiss처럼 `UIViewControllerInteractiveTransitioning`에서 애니메이터를 일시정지해 두고 `fractionComplete`로 진행시키는 경우, 렌더 서버가 애니메이션을 스스로 진행시키지 않는다. pan 이벤트마다 메인 스레드가 진행도를 바꾸고, 그 값이 커밋돼야 화면이 갱신된다.
+
+- 같은 런루프에서 진행도 변경과 `updateUI`가 함께 처리되면, **한 번의 커밋으로 같이 나간다.**
+- 앞에서 "애니메이션 중에 메인 스레드가 막혀도 애니메이션은 계속 움직인다"고 했는데, interactive 트랜지션은 예외다. 그 프레임의 레이아웃이 무거우면 **끌기가 손가락을 늦게 따라온다.**
+
 ### 히치(hitch)는 어디서 생기나
 
 한 프레임 안에 앱의 작업이 끝나지 않으면 그 프레임은 이전 화면을 그대로 보여 준다. 스크롤이 뚝뚝 끊기는 현상이다.
