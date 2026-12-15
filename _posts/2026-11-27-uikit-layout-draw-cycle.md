@@ -457,6 +457,22 @@ layout → display → commit  ─────▶  레이어 트리 디코딩
 - `UIView.animate`나 `CABasicAnimation`의 **중간 프레임을 직접 계산**한다. 앱은 "0.3초 동안 A에서 B로"라는 정보만 보낸다. 그래서 애니메이션 중에 메인 스레드가 잠깐 막혀도 애니메이션 자체는 계속 움직인다.
 - 디스플레이의 VSync(60Hz면 16.7ms, ProMotion 120Hz면 8.3ms마다)에 맞춰 프레임을 내보낸다.
 
+### 어디까지 CPU고, 어디부터 GPU인가
+
+렌더 서버가 GPU로 합성한다고 해서 모든 변경을 GPU가 처리하는 것은 아니다. 변경 하나를 **값을 계산하는 일**과 **픽셀을 칠하는 일**로 나눠 보면 구분이 쉽다. 값 계산은 항상 앱의 CPU가 한다. 칠하는 일은 변경에 따라 렌더 서버의 GPU가 하기도 하고, 앱의 CPU가 하기도 한다.
+
+| 변경 | 앱 CPU | 렌더 서버 GPU |
+|---|---|---|
+| `backgroundColor` | 속성값 설정, 커밋 때 전송 | 그 색으로 사각형을 채우며 합성 |
+| frame 위치 이동 | 레이아웃 계산 (제약 풀이, `layoutSubviews`) | 기존 내용을 새 위치에 합성. **다시 그리지 않음** |
+| bounds 크기 변경 (색만 있는 뷰) | 레이아웃 계산 | 새 크기로 채움 |
+| bounds 크기 변경 (비트맵 내용이 있는 뷰) | 레이아웃 계산. `contentMode`가 `.redraw`면 **다시 그림** | `.redraw`가 아니면 기존 비트맵을 늘리거나 옮겨 합성 |
+| 라벨 `text` | 글자 크기 측정(intrinsic content size), 레이아웃, **글자를 비트맵으로 그림** | 그 비트맵을 합성만 함 |
+
+- **frame, bounds**: CPU는 "어디에, 얼마나 크게"라는 숫자만 계산한다. 픽셀은 렌더 서버가 칠한다. 그래서 위치만 바꾸는 변경은 싸고, `UIView.animate`로 움직이면 중간 프레임까지 렌더 서버가 계산한다.
+- **라벨 text**: 글자 모양 자체가 바뀌니 픽셀을 새로 만들어야 한다. 이 일은 앱 프로세스에서 Core Text가 CPU로 한다. 앞에서 본 ③ Display 단계가 이것이다. 렌더 서버는 다 그려진 비트맵을 받아 다른 레이어와 합칠 뿐이다.
+- **라벨 크기만 바뀔 때**: `UILabel`은 `contentMode` 기본값이 `.redraw`라서, 글자가 그대로여도 크기가 바뀌면 CPU로 다시 그린다. 일반 `UIView`의 기본값은 `.scaleToFill`이라 다시 그리지 않고 기존 비트맵을 늘린다.
+
 ### 트랜지션 애니메이션 중에 하위 뷰가 바뀌면
 
 `transitioningDelegate`로 커스텀 트랜지션을 만들면, 애니메이터는 보통 presented VC의 `view` 전체를 움직인다. 아래로 내려가며 닫히는 dismiss 애니메이션을 보자.
@@ -499,7 +515,8 @@ titleLabel.text 변경, view.setNeedsLayout()     ← 표시만 함
 ① Layout : viewWillLayoutSubviews → view.layoutSubviews → viewDidLayoutSubviews
            → 하위 뷰 frame 확정
 ② Display: 내용이 바뀐 titleLabel만 다시 그림
-           (frame만 바뀐 뷰는 다시 그리지 않고 비트맵을 옮김)
+           (위치만 바뀌었거나 contentMode가 .redraw가 아닌 뷰는
+            다시 그리지 않고 기존 비트맵을 옮기거나 늘림)
 ③ Commit : 레이어 트리를 렌더 서버로
 ──── 렌더 서버, 다음 VSync ────
 ④ 합성: presented view는 지금 프레임의 transform 값으로,

@@ -24,6 +24,8 @@ description: "Metal을 쓰면 GPU로 그린다고 하지만, MTKView의 draw(in:
 
 세 경로 모두 마지막 합성은 렌더 서버가 GPU로 한다. 레이어 속성 경로도 GPU를 쓴다. 그래서 "Metal이라서 GPU를 쓴다"는 말로는 차이가 설명되지 않는다. 차이는 **합성 앞단에서 누가 무엇을 하느냐**에 있다.
 
+UIKit 뷰의 변경(`backgroundColor`, frame, bounds, 라벨 텍스트)별로 앱의 CPU와 렌더 서버의 GPU가 각각 무엇을 하는지는 앞 글의 [어디까지 CPU고, 어디부터 GPU인가]({% post_url 2026-11-27-uikit-layout-draw-cycle %}#어디까지-cpu고-어디부터-gpu인가)에 정리했다.
+
 ---
 
 ## 예제: 흔들리는 커튼
